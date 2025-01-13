@@ -81,10 +81,15 @@
     this.memories.dangerZones.set(gridKey, current + 1);
   }
   recordFoodSuccess(path) {
-    this.successfulPaths.push(path);
-    if (this.successfulPaths.length > 50) {
-      this.successfulPaths.shift();
+    this.memories.successfulPaths.push(path);
+    if (this.memories.successfulPaths.length > 50) {
+      this.memories.successfulPaths.shift();
     }
+    path.forEach(pos => {
+      const gridKey = this.getGridKey(pos.x, pos.y);
+      const current = this.memories.foodHotspots.get(gridKey) || 0;
+      this.memories.foodHotspots.set(gridKey, current + 0.2);
+    });
   }
   recordFoodSpawn(x, y) {
     const gridKey = this.getGridKey(x, y);
@@ -132,6 +137,8 @@ class Snake {
     this.foodCollected = 0;
     this.generation = isFirstSnake ? 1 : Game.currentGeneration;
     this.deathCause = null;
+    this.learningRate = 0.1;
+    this.lastScore = 0;
   }
   update(food, otherSnakes) {
     if (this.isDying) {
@@ -206,6 +213,50 @@ class Snake {
     const avoidanceStrength = 2;
     targetX += avoidanceX * avoidanceStrength;
     targetY += avoidanceY * avoidanceStrength;
+    let selfAvoidanceX = 0;
+    let selfAvoidanceY = 0;
+    const selfAvoidanceDistance = 40;
+    for (let i = 20; i < this.segments.length; i++) {
+      const segment = this.segments[i];
+      const dist = Math.hypot(this.segments[0].x - segment.x, this.segments[0].y - segment.y);
+      if (dist < selfAvoidanceDistance) {
+        const dx = this.segments[0].x - segment.x;
+        const dy = this.segments[0].y - segment.y;
+        const factor = (selfAvoidanceDistance - dist) / selfAvoidanceDistance;
+        selfAvoidanceX += dx / dist * factor;
+        selfAvoidanceY += dy / dist * factor;
+      }
+    }
+    const selfAvoidanceStrength = 2.5;
+    targetX += selfAvoidanceX * selfAvoidanceStrength;
+    targetY += selfAvoidanceY * selfAvoidanceStrength;
+    let pathInfluenceX = 0;
+    let pathInfluenceY = 0;
+    Game.hiveMind.memories.successfulPaths.forEach(path => {
+      const closestPoint = path.reduce((closest, point) => {
+        const dist = Math.hypot(point.x - this.segments[0].x, point.y - this.segments[0].y);
+        if (dist < closest.dist) {
+          return {
+            point,
+            dist
+          };
+        }
+        return closest;
+      }, {
+        dist: Infinity
+      }).point;
+      if (closestPoint) {
+        const dx = closestPoint.x - this.segments[0].x;
+        const dy = closestPoint.y - this.segments[0].y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 100) {
+          pathInfluenceX += dx / dist * 0.3;
+          pathInfluenceY += dy / dist * 0.3;
+        }
+      }
+    });
+    targetX += pathInfluenceX;
+    targetY += pathInfluenceY;
     const targetMagnitude = Math.hypot(targetX, targetY);
     if (targetMagnitude > 0) {
       targetX /= targetMagnitude;
@@ -241,17 +292,6 @@ class Snake {
     this.segments.unshift(newHead);
     while (this.segments.length > this.length) {
       this.segments.pop();
-    }
-    for (let i = 20; i < this.segments.length; i++) {
-      const segment = this.segments[i];
-      const dist = Math.hypot(this.segments[0].x - segment.x, this.segments[0].y - segment.y);
-      if (dist < 8) {
-        this.isDying = true;
-        this.poofStartTime = Date.now();
-        this.deathCause = 'selfCollision';
-        Game.hiveMind.recordDeath(this.segments[0].x, this.segments[0].y, this.deathCause);
-        return;
-      }
     }
     otherSnakes.forEach(otherSnake => {
       if (otherSnake === this || otherSnake.isDying) return;
@@ -440,14 +480,21 @@ class Game {
   checkCollisions() {
     this.snakes.forEach(snake => {
       if (snake.isDying) return;
+      const oldFoodCount = snake.foodCollected;
       this.food = this.food.filter(food => {
         const dist = Math.hypot(snake.segments[0].x - food.x, snake.segments[0].y - food.y);
         if (dist < 10) {
           snake.grow();
+          snake.foodCollected++;
           return false;
         }
         return true;
       });
+      if (snake.foodCollected > oldFoodCount) {
+        snake.learningRate *= 1.1;
+      } else {
+        snake.learningRate *= 0.99;
+      }
       const otherSnakes = this.snakes.filter(s => s !== snake);
       snake.update(this.food, otherSnakes);
     });
