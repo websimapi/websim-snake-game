@@ -66,7 +66,46 @@
   </div>
 </div>
 
-<script>class Snake {
+<script>class HiveMind {
+  constructor() {
+    this.memories = {
+      dangerZones: new Map(),
+      successfulPaths: [],
+      foodHotspots: new Map()
+    };
+    this.gridSize = 20;
+  }
+  recordDeath(x, y, cause) {
+    const gridKey = this.getGridKey(x, y);
+    const current = this.memories.dangerZones.get(gridKey) || 0;
+    this.memories.dangerZones.set(gridKey, current + 1);
+  }
+  recordFoodSuccess(path) {
+    this.successfulPaths.push(path);
+    if (this.successfulPaths.length > 50) {
+      this.successfulPaths.shift();
+    }
+  }
+  recordFoodSpawn(x, y) {
+    const gridKey = this.getGridKey(x, y);
+    const current = this.memories.foodHotspots.get(gridKey) || 0;
+    this.memories.foodHotspots.set(gridKey, current + 1);
+  }
+  getDangerLevel(x, y) {
+    const gridKey = this.getGridKey(x, y);
+    return this.memories.dangerZones.get(gridKey) || 0;
+  }
+  getFoodProbability(x, y) {
+    const gridKey = this.getGridKey(x, y);
+    return this.memories.foodHotspots.get(gridKey) || 0;
+  }
+  getGridKey(x, y) {
+    const gridX = Math.floor(x / this.gridSize);
+    const gridY = Math.floor(y / this.gridSize);
+    return `${gridX},${gridY}`;
+  }
+}
+class Snake {
   constructor(x, y, color, isFirstSnake = false, canvas) {
     this.segments = [{
       x,
@@ -89,11 +128,19 @@
     this.eyeAngle = Math.random() * 0.6 - 0.3;
     this.isDying = false;
     this.poofStartTime = 0;
+    this.lastPositions = [];
+    this.foodCollected = 0;
+    this.generation = isFirstSnake ? 1 : Game.currentGeneration;
+    this.deathCause = null;
   }
   update(food, otherSnakes) {
     if (this.isDying) {
       const progress = (Date.now() - this.poofStartTime) / 500;
       this.opacity = 1 - progress;
+      if (!this.deathCause) {
+        this.deathCause = 'collision';
+        Game.hiveMind.recordDeath(this.segments[0].x, this.segments[0].y, this.deathCause);
+      }
       return;
     }
     let closestFood = null;
@@ -105,6 +152,13 @@
         closestFood = f;
       }
     });
+    if (closestFood) {
+      const foodDist = Math.hypot(closestFood.x - this.segments[0].x, closestFood.y - this.segments[0].y);
+      if (foodDist < 10) {
+        Game.hiveMind.recordFoodSuccess(this.lastPositions.slice());
+        this.foodCollected++;
+      }
+    }
     let targetX = 0;
     let targetY = 0;
     let avoidanceX = 0;
@@ -157,14 +211,20 @@
       targetX /= targetMagnitude;
       targetY /= targetMagnitude;
     }
-    if (targetX !== 0 || targetY !== 0) {
-      this.velocity.x += (targetX * this.currentSpeed - this.velocity.x) * 0.2;
-      this.velocity.y += (targetY * this.currentSpeed - this.velocity.y) * 0.2;
-    }
     const newHead = {
       x: this.segments[0].x + this.velocity.x,
       y: this.segments[0].y + this.velocity.y
     };
+    const dangerLevel = Game.hiveMind.getDangerLevel(newHead.x, newHead.y);
+    if (dangerLevel > 0) {
+      const avoidanceScale = Math.min(dangerLevel * 0.2, 1);
+      targetX -= targetX * avoidanceScale;
+      targetY -= targetY * avoidanceScale;
+    }
+    if (targetX !== 0 || targetY !== 0) {
+      this.velocity.x += (targetX * this.currentSpeed - this.velocity.x) * 0.2;
+      this.velocity.y += (targetY * this.currentSpeed - this.velocity.y) * 0.2;
+    }
     const center = {
       x: this.canvas.width / 2,
       y: this.canvas.height / 2
@@ -174,6 +234,8 @@
     if (distToCenter > radius) {
       this.isDying = true;
       this.poofStartTime = Date.now();
+      this.deathCause = 'outOfBounds';
+      Game.hiveMind.recordDeath(this.segments[0].x, this.segments[0].y, this.deathCause);
       return;
     }
     this.segments.unshift(newHead);
@@ -186,6 +248,8 @@
       if (dist < 8) {
         this.isDying = true;
         this.poofStartTime = Date.now();
+        this.deathCause = 'selfCollision';
+        Game.hiveMind.recordDeath(this.segments[0].x, this.segments[0].y, this.deathCause);
         return;
       }
     }
@@ -196,10 +260,17 @@
         if (dist < 8) {
           this.isDying = true;
           this.poofStartTime = Date.now();
+          this.deathCause = 'snakeCollision';
+          Game.hiveMind.recordDeath(this.segments[0].x, this.segments[0].y, this.deathCause);
           return;
         }
       });
     });
+    this.lastPositions.push({
+      x: this.segments[0].x,
+      y: this.segments[0].y
+    });
+    if (this.lastPositions.length > 50) this.lastPositions.shift();
   }
   grow() {
     this.length += 10;
@@ -241,6 +312,8 @@
 class Game {
   constructor() {
     this.canvas = document.getElementById('gameCanvas');
+    Game.hiveMind = new HiveMind();
+    Game.currentGeneration = 1;
     const size = Math.min(window.innerWidth * 0.9, window.innerHeight * 0.9);
     this.canvas.width = size;
     this.canvas.height = size;
@@ -320,6 +393,7 @@ class Game {
         x: this.canvas.width / 2 + Math.cos(angle) * radius,
         y: this.canvas.height / 2 + Math.sin(angle) * radius
       });
+      Game.hiveMind.recordFoodSpawn(this.food[this.food.length - 1].x, this.food[this.food.length - 1].y);
     }
   }
   checkCuts(point1, point2) {
@@ -418,11 +492,19 @@ class Game {
       return true;
     });
     if (this.snakes.length === 0) {
+      Game.currentGeneration++;
       const randAngle = Math.random() * Math.PI * 2;
       const randDist = Math.random() * (this.canvas.width / 6);
       const startX = this.canvas.width / 2 + Math.cos(randAngle) * randDist;
       const startY = this.canvas.height / 2 + Math.sin(randAngle) * randDist;
       this.snakes.push(new Snake(startX, startY, null, true, this.canvas));
+      this.ctx.globalAlpha = 0.1;
+      Game.hiveMind.memories.dangerZones.forEach((value, key) => {
+        const [x, y] = key.split(',').map(n => n * Game.hiveMind.gridSize);
+        this.ctx.fillStyle = `rgba(255, 0, 0, ${Math.min(value * 0.2, 0.5)})`;
+        this.ctx.fillRect(x, y, Game.hiveMind.gridSize, Game.hiveMind.gridSize);
+      });
+      this.ctx.globalAlpha = 1;
     }
     requestAnimationFrame(() => this.gameLoop());
   }
